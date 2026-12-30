@@ -19,7 +19,12 @@ dotenv.config();
 export function resolveBindHost(): string {
   const explicit = process.env.HOST?.trim();
   if (explicit) return explicit;
-  if (process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID) {
+  if (
+    process.env.RAILWAY_ENVIRONMENT ||
+    process.env.RAILWAY_PROJECT_ID ||
+    process.env.RENDER ||
+    process.env.RENDER_SERVICE_ID
+  ) {
     return '0.0.0.0';
   }
   return '127.0.0.1';

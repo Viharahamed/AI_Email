@@ -7,7 +7,7 @@
     "dev:frontend": "cd frontend && npm run dev",
     "build:backend": "cd backend && npm run build",
     "build:frontend": "cd frontend && npm run build",
-    "build:all": "npm install --prefix backend && npm install --prefix frontend && npm run build:frontend && npm run build:backend",
+    "build:all": "npm install --include=dev --prefix backend && npm install --include=dev --prefix frontend && npm run build:frontend && npm run build:backend",
     "start": "node backend/dist/index.js"
   }
 }

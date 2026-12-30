@@ -55,13 +55,19 @@ describe('Phase 8.7 & 8.13 Production & Railway Configuration Validation', () =>
     assert.doesNotThrow(() => validateProductionConfig());
   });
 
-  it('resolves bind host safely for local (127.0.0.1), explicit HOST, and Railway (0.0.0.0)', () => {
+  it('resolves bind host safely for local (127.0.0.1), explicit HOST, Railway, and Render (0.0.0.0)', () => {
     delete process.env.HOST;
     delete process.env.RAILWAY_ENVIRONMENT;
     delete process.env.RAILWAY_PROJECT_ID;
+    delete process.env.RENDER;
+    delete process.env.RENDER_SERVICE_ID;
     assert.equal(resolveBindHost(), '127.0.0.1');
 
     process.env.RAILWAY_ENVIRONMENT = 'production';
+    assert.equal(resolveBindHost(), '0.0.0.0');
+
+    delete process.env.RAILWAY_ENVIRONMENT;
+    process.env.RENDER = 'true';
     assert.equal(resolveBindHost(), '0.0.0.0');
 
     process.env.HOST = '127.0.0.1';
