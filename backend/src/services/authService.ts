@@ -1,31 +1,80 @@
+import crypto from 'crypto';
 import { google } from 'googleapis';
-import fs from 'fs';
-import path from 'path';
+import { encryptedTokenStore, TokenEncryptionError } from './tokenStore';
+import { aiConsentStore } from './aiConsentStore';
+import { createNewSessionId } from '../middleware/authMiddleware';
 
-const TOKEN_PATH = path.join(__dirname, '../../.tokens.json');
+interface OAuthStateEntry {
+  sessionId: string;
+  expiresAt: number;
+}
+
+const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+export class OAuthStateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OAuthStateError';
+  }
+}
 
 export class AuthService {
-  private _oauth2Client: any = null;
+  private oauthStates: Map<string, OAuthStateEntry> = new Map();
 
-  public getOAuth2Client() {
-    if (!this._oauth2Client || !this._oauth2Client._clientId) {
-      const clientId = process.env.GMAIL_CLIENT_ID || '';
-      const clientSecret = process.env.GMAIL_CLIENT_SECRET || '';
-      const redirectUri = process.env.GMAIL_REDIRECT_URI || 'http://localhost:5000/api/auth/google/callback';
+  public createOAuth2Client() {
+    const clientId = process.env.GMAIL_CLIENT_ID || '';
+    const clientSecret = process.env.GMAIL_CLIENT_SECRET || '';
+    const redirectUri = process.env.GMAIL_REDIRECT_URI || 'http://localhost:5000/api/auth/google/callback';
 
-      this._oauth2Client = new google.auth.OAuth2(
-        clientId,
-        clientSecret,
-        redirectUri
-      );
-
-      this.loadSavedTokens();
-    }
-    return this._oauth2Client;
+    return new google.auth.OAuth2(clientId, clientSecret, redirectUri);
   }
 
-  public generateAuthUrl(): string {
-    const client = this.getOAuth2Client();
+  public getOAuth2ClientForSession(sessionId: string) {
+    const client = this.createOAuth2Client();
+    const tokens = encryptedTokenStore.getTokens(sessionId);
+    if (tokens) {
+      client.setCredentials(tokens);
+    }
+
+    // Persist refreshed tokens securely when googleapis refreshes an expired access_token
+    client.on('tokens', (newTokens) => {
+      try {
+        const existing = encryptedTokenStore.getTokens(sessionId) || {};
+        const merged = { ...existing, ...newTokens };
+        void encryptedTokenStore.saveTokensLocked(sessionId, merged).catch(() => {
+          console.error('[AuthService] Failed to persist refreshed OAuth tokens');
+        });
+      } catch {
+        console.error('[AuthService] Failed to persist refreshed OAuth tokens');
+      }
+    });
+
+    return client;
+  }
+
+  public generateAuthUrl(sessionId: string): string {
+    if (!encryptedTokenStore.isConfigured()) {
+      throw new TokenEncryptionError(
+        'TOKEN_ENCRYPTION_KEY is not configured. Configure a 32-byte key in .env before connecting Gmail.'
+      );
+    }
+
+    const client = this.createOAuth2Client();
+    const state = crypto.randomBytes(32).toString('hex');
+
+    // Prune expired states
+    const now = Date.now();
+    for (const [k, v] of this.oauthStates.entries()) {
+      if (v.expiresAt <= now) {
+        this.oauthStates.delete(k);
+      }
+    }
+
+    this.oauthStates.set(state, {
+      sessionId,
+      expiresAt: now + STATE_TTL_MS
+    });
+
     const scopes = [
       'https://www.googleapis.com/auth/gmail.readonly',
       'https://www.googleapis.com/auth/gmail.send',
@@ -37,28 +86,94 @@ export class AuthService {
     return client.generateAuthUrl({
       access_type: 'offline',
       prompt: 'consent',
-      scope: scopes
+      scope: scopes,
+      state
     });
   }
 
-  public async handleCallback(code: string) {
-    const client = this.getOAuth2Client();
-    const { tokens } = await client.getToken(code);
-    client.setCredentials(tokens);
-    this.saveTokens(tokens);
-    return tokens;
+  public validateAndConsumeState(state: string | undefined, sessionId: string | null): void {
+    if (!state || typeof state !== 'string') {
+      throw new OAuthStateError('Missing OAuth state parameter.');
+    }
+    if (!sessionId) {
+      throw new OAuthStateError('Missing application session for OAuth callback.');
+    }
+
+    const entry = this.oauthStates.get(state);
+    // Single-use: always delete immediately if present
+    this.oauthStates.delete(state);
+
+    if (!entry) {
+      throw new OAuthStateError('Invalid or already used OAuth state parameter.');
+    }
+    if (entry.expiresAt <= Date.now()) {
+      throw new OAuthStateError('OAuth state parameter has expired.');
+    }
+
+    const a = Buffer.from(entry.sessionId);
+    const b = Buffer.from(sessionId);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      throw new OAuthStateError('OAuth state does not match the initiating session.');
+    }
   }
 
-  public isAuthenticated(): boolean {
-    const client = this.getOAuth2Client();
-    const creds = client.credentials;
-    return !!(creds && (creds.access_token || creds.refresh_token));
-  }
+  public async handleCallback(code: string, state: string | undefined, currentSessionId: string | null) {
+    let stage: 'state_validation' | 'token_exchange' | 'token_persistence' | 'session_cleanup' = 'state_validation';
+    let stateValidated = false;
+    let tokenExchangeCompleted = false;
+    let tokenPersistenceCompleted = false;
 
-  public async getUserProfile() {
-    if (!this.isAuthenticated()) return null;
     try {
-      const client = this.getOAuth2Client();
+      this.validateAndConsumeState(state, currentSessionId);
+      stateValidated = true;
+
+      stage = 'token_exchange';
+      const client = this.createOAuth2Client();
+      const { tokens } = await client.getToken(code);
+      client.setCredentials(tokens);
+      tokenExchangeCompleted = true;
+
+      stage = 'token_persistence';
+      // Rotate session ID on authentication to prevent session fixation
+      const newSessionId = createNewSessionId();
+      await encryptedTokenStore.saveTokensLocked(newSessionId, tokens as Record<string, any>);
+      tokenPersistenceCompleted = true;
+
+      stage = 'session_cleanup';
+      // Clean up any prior session tokens and AI consent if present
+      if (currentSessionId) {
+        await encryptedTokenStore.deleteTokensLocked(currentSessionId);
+        aiConsentStore.clearConsent(currentSessionId);
+      }
+
+      return { newSessionId };
+    } catch (err: any) {
+      if (err && typeof err === 'object') {
+        err._oauthDiagnostics = {
+          stage,
+          stateValidated,
+          tokenExchangeCompleted,
+          tokenPersistenceCompleted
+        };
+      }
+      throw err;
+    }
+  }
+
+  public isAuthenticated(sessionId?: string): boolean {
+    if (!sessionId) return false;
+    try {
+      const tokens = encryptedTokenStore.getTokens(sessionId);
+      return !!(tokens && (tokens.access_token || tokens.refresh_token));
+    } catch {
+      return false;
+    }
+  }
+
+  public async getUserProfile(sessionId: string) {
+    if (!this.isAuthenticated(sessionId)) return null;
+    try {
+      const client = this.getOAuth2ClientForSession(sessionId);
       const oauth2 = google.oauth2({ version: 'v2', auth: client });
       const res = await oauth2.userinfo.get();
       return {
@@ -66,44 +181,21 @@ export class AuthService {
         name: res.data.name,
         picture: res.data.picture
       };
-    } catch (err) {
-      console.error('[AuthService] Error fetching user profile:', err);
+    } catch {
+      console.error('[AuthService] Error fetching user profile');
       return null;
     }
   }
 
-  public logout() {
-    const client = this.getOAuth2Client();
-    client.setCredentials({});
-    if (fs.existsSync(TOKEN_PATH)) {
-      try {
-        fs.unlinkSync(TOKEN_PATH);
-      } catch (err) {
-        console.error('Error removing token file:', err);
-      }
-    }
-  }
-
-  private saveTokens(tokens: any) {
+  public async logout(sessionId: string): Promise<void> {
     try {
-      fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokens, null, 2));
-    } catch (err) {
-      console.error('Error saving tokens:', err);
-    }
-  }
-
-  private loadSavedTokens() {
-    try {
-      if (fs.existsSync(TOKEN_PATH)) {
-        const data = fs.readFileSync(TOKEN_PATH, 'utf-8');
-        const tokens = JSON.parse(data);
-        if (this._oauth2Client) {
-          this._oauth2Client.setCredentials(tokens);
-        }
-        console.log('[AuthService] Loaded saved OAuth tokens');
+      if (this.isAuthenticated(sessionId)) {
+        const client = this.getOAuth2ClientForSession(sessionId);
+        await client.revokeCredentials().catch(() => {});
       }
-    } catch (err) {
-      console.error('Error loading tokens:', err);
+    } finally {
+      aiConsentStore.clearConsent(sessionId);
+      await encryptedTokenStore.deleteTokensLocked(sessionId);
     }
   }
 }

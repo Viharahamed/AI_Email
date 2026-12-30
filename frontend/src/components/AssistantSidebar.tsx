@@ -54,11 +54,20 @@ export const AssistantSidebar: React.FC = () => {
     clearFilters,
     setSearchQuery,
     openEmail,
-    openCompose
+    openCompose,
+    auth,
+    setCloudAiConsent
   } = useApp();
 
   const [inputPrompt, setInputPrompt] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [consentDismissedToLocal, setConsentDismissedToLocal] = useState<boolean>(false);
+
+  const cloudAiConsent: 'pending' | 'granted' | 'declined' = auth.cloudAiConsent
+    ? 'granted'
+    : consentDismissedToLocal
+    ? 'declined'
+    : 'pending';
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome-1',
@@ -189,7 +198,8 @@ export const AssistantSidebar: React.FC = () => {
           subject: targetSubject,
           body: targetBody,
           mode: 'reply',
-          replyToEmailId: draft?.replyToEmailId || currentEmail?.id
+          replyToEmailId: draft?.replyToEmailId || currentEmail?.id,
+          threadId: currentEmail?.threadId
         });
         return targetTo 
           ? `Prepared reply to ${targetTo}` 
@@ -332,6 +342,71 @@ export const AssistantSidebar: React.FC = () => {
 
         {/* Main Content Area */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/50">
+          {/* Cloud AI Privacy & Consent Banner (SEC-010) */}
+          {auth.cloudAiEnabled && (
+            <div className="p-3 rounded-2xl bg-indigo-50/80 border border-indigo-200/80 text-[11px] space-y-2">
+              {cloudAiConsent === 'pending' && (
+                <>
+                  <p className="text-slate-700 leading-relaxed">
+                    <strong>Cloud AI Privacy Notice:</strong> Cloud AI (Google Gemini) is configured. Relevant email text may be sent to the AI provider when analyzing an open email.
+                  </p>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConsentDismissedToLocal(false);
+                        void setCloudAiConsent(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition-colors cursor-pointer"
+                    >
+                      Allow Cloud AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConsentDismissedToLocal(true);
+                        void setCloudAiConsent(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold transition-colors cursor-pointer"
+                    >
+                      Local Mode Only
+                    </button>
+                  </div>
+                </>
+              )}
+              {cloudAiConsent === 'granted' && (
+                <div className="flex items-center justify-between text-emerald-800">
+                  <span className="font-semibold">Cloud AI Consent Granted (Session)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConsentDismissedToLocal(false);
+                      void setCloudAiConsent(false);
+                    }}
+                    className="text-rose-600 hover:underline font-semibold cursor-pointer"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              )}
+              {cloudAiConsent === 'declined' && (
+                <div className="flex items-center justify-between text-slate-700">
+                  <span className="font-semibold">Local Mode Only (No Cloud AI)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConsentDismissedToLocal(false);
+                      void setCloudAiConsent(true);
+                    }}
+                    className="text-indigo-600 hover:underline font-semibold cursor-pointer"
+                  >
+                    Enable Cloud AI
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Tracked Context Inspector */}
           <div className="p-3.5 rounded-2xl bg-white border border-slate-200/80 text-xs space-y-2 shadow-sm">
             <div className="flex items-center space-x-1.5 text-indigo-600 font-bold">

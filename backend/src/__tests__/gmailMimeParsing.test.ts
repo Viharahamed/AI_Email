@@ -213,6 +213,26 @@ describe('Gmail MIME & Message Parsing (Section 2.E)', () => {
       assert.equal(email.sender.email, '');
       assert.equal(email.subject, '(No Subject)');
     });
+
+    it('should preserve inbox folder for self-sent messages carrying both INBOX and SENT labels', () => {
+      const selfSentFixture: gmail_v1.Schema$Message = {
+        id: 'msg-self-sent',
+        labelIds: ['INBOX', 'SENT', 'UNREAD'],
+        payload: {
+          headers: [
+            { name: 'From', value: 'me@gmail.com' },
+            { name: 'To', value: 'me@gmail.com' },
+            { name: 'Subject', value: 'Self Test' }
+          ]
+        }
+      };
+
+      const inboxEmail = parseMessage(selfSentFixture);
+      assert.equal(inboxEmail.folder, 'inbox');
+
+      const explicitSent = (service as any).parseGmailMessage(selfSentFixture, 'sent');
+      assert.equal(explicitSent.folder, 'sent');
+    });
   });
 
   describe('htmlToPlainText Utility', () => {

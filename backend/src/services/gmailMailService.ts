@@ -2,17 +2,20 @@ import { google, gmail_v1 } from 'googleapis';
 import { IMailService } from './mailService.interface';
 import { Email, MailFilter, SendEmailPayload } from '../types/mail';
 import { authService } from './authService';
+import { validateEmailFields, validateSenderFilter } from '../utils/emailValidation';
 
 export class GmailMailService implements IMailService {
+  constructor(private oauth2Client?: any) {}
+
   private getGmailClient(): gmail_v1.Gmail {
-    const auth = authService.getOAuth2Client();
+    const auth = this.oauth2Client || authService.createOAuth2Client();
     return google.gmail({ version: 'v1', auth });
   }
 
   async getInbox(filters?: MailFilter): Promise<Email[]> {
     let q = 'label:INBOX';
     q = this.appendFilterQuery(q, filters);
-    return this.fetchMessagesList(q);
+    return this.fetchMessagesList(q, 'inbox');
   }
 
   async getSent(filters?: MailFilter): Promise<Email[]> {
@@ -27,7 +30,7 @@ export class GmailMailService implements IMailService {
     return this.fetchMessagesList(q);
   }
 
-  async getEmail(id: string): Promise<Email | null> {
+  async getEmail(id: string, explicitFolder?: 'inbox' | 'sent'): Promise<Email | null> {
     try {
       const gmail = this.getGmailClient();
       const res = await gmail.users.messages.get({
@@ -37,7 +40,7 @@ export class GmailMailService implements IMailService {
       });
 
       if (!res.data) return null;
-      return this.parseGmailMessage(res.data);
+      return this.parseGmailMessage(res.data, explicitFolder);
     } catch (err: any) {
       console.error(`[GmailMailService] Error fetching email ${id}:`, err);
       return null;
@@ -45,11 +48,12 @@ export class GmailMailService implements IMailService {
   }
 
   async sendEmail(payload: SendEmailPayload): Promise<Email> {
+    const { to, subject } = validateEmailFields(payload.to, payload.subject);
     const gmail = this.getGmailClient();
 
-    const utf8Subject = `=?utf-8?B?${Buffer.from(payload.subject).toString('base64')}?=`;
+    const utf8Subject = `=?utf-8?B?${Buffer.from(subject).toString('base64')}?=`;
     const messageParts = [
-      `To: ${payload.to}`,
+      `To: ${to}`,
       'Content-Type: text/plain; charset=utf-8',
       'MIME-Version: 1.0',
       `Subject: ${utf8Subject}`,
@@ -108,7 +112,10 @@ export class GmailMailService implements IMailService {
     if (!filters) return q;
 
     if (filters.unreadOnly) q += ' label:UNREAD';
-    if (filters.sender) q += ` from:${filters.sender}`;
+    if (filters.sender) {
+      const safeSender = validateSenderFilter(filters.sender);
+      if (safeSender) q += ` from:"${safeSender}"`;
+    }
     if (filters.keyword) q += ` ${filters.keyword}`;
 
     if (filters.dateRange && filters.dateRange !== 'all') {
@@ -138,7 +145,7 @@ export class GmailMailService implements IMailService {
     return q.trim();
   }
 
-  private async fetchMessagesList(query: string, defaultFolder: 'inbox' | 'sent' = 'inbox'): Promise<Email[]> {
+  private async fetchMessagesList(query: string, defaultFolder?: 'inbox' | 'sent'): Promise<Email[]> {
     try {
       const gmail = this.getGmailClient();
       const listRes = await gmail.users.messages.list({
@@ -150,7 +157,7 @@ export class GmailMailService implements IMailService {
       const messages = listRes.data.messages || [];
       if (messages.length === 0) return [];
 
-      const emailPromises = messages.map(m => this.getEmail(m.id!));
+      const emailPromises = messages.map(m => this.getEmail(m.id!, defaultFolder));
       const results = await Promise.all(emailPromises);
       return results.filter((e): e is Email => e !== null);
     } catch (err: any) {
@@ -159,7 +166,7 @@ export class GmailMailService implements IMailService {
     }
   }
 
-  private parseGmailMessage(msg: gmail_v1.Schema$Message): Email {
+  private parseGmailMessage(msg: gmail_v1.Schema$Message, explicitFolder?: 'inbox' | 'sent'): Email {
     const headers = msg.payload?.headers || [];
     const getHeader = (name: string) => {
       const h = headers.find(h => h.name?.toLowerCase() === name.toLowerCase());
@@ -191,7 +198,7 @@ export class GmailMailService implements IMailService {
       htmlBody: htmlBody || undefined,
       date: dateStr ? new Date(dateStr).toISOString() : new Date().toISOString(),
       isRead: !isUnread,
-      folder: isSent ? 'sent' : 'inbox',
+      folder: explicitFolder || (labelIds.includes('INBOX') ? 'inbox' : isSent ? 'sent' : 'inbox'),
       labels: labelIds
     };
   }

@@ -22,6 +22,7 @@ out/
 *.tokens.json
 .tokens.json
 tokens.json
+.sessions.enc.json
 
 # IDE, Editor, & System Files
 .DS_Store

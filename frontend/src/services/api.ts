@@ -19,7 +19,7 @@ function buildFilterParams(filters?: MailFilter): URLSearchParams {
 
 export async function fetchInboxApi(filters?: MailFilter): Promise<Email[]> {
   const params = buildFilterParams(filters);
-  const res = await fetch(`${API_BASE}/inbox?${params.toString()}`);
+  const res = await fetch(`${API_BASE}/inbox?${params.toString()}`, { credentials: 'include' });
   const json = await res.json();
   if (!json.success) throw new Error(json.error || 'Failed to fetch inbox');
   return json.data;
@@ -27,14 +27,14 @@ export async function fetchInboxApi(filters?: MailFilter): Promise<Email[]> {
 
 export async function fetchSentApi(filters?: MailFilter): Promise<Email[]> {
   const params = buildFilterParams(filters);
-  const res = await fetch(`${API_BASE}/sent?${params.toString()}`);
+  const res = await fetch(`${API_BASE}/sent?${params.toString()}`, { credentials: 'include' });
   const json = await res.json();
   if (!json.success) throw new Error(json.error || 'Failed to fetch sent emails');
   return json.data;
 }
 
 export async function fetchEmailDetailApi(id: string): Promise<Email> {
-  const res = await fetch(`${API_BASE}/email/${id}`);
+  const res = await fetch(`${API_BASE}/email/${id}`, { credentials: 'include' });
   const json = await res.json();
   if (!json.success) throw new Error(json.error || 'Failed to fetch email detail');
   return json.data;
@@ -44,7 +44,7 @@ export async function searchEmailsApi(query: string, filters?: MailFilter): Prom
   const params = buildFilterParams(filters);
   params.append('q', query);
 
-  const res = await fetch(`${API_BASE}/search?${params.toString()}`);
+  const res = await fetch(`${API_BASE}/search?${params.toString()}`, { credentials: 'include' });
   const json = await res.json();
   if (!json.success) throw new Error(json.error || 'Failed to search emails');
   return json.data;
@@ -53,6 +53,7 @@ export async function searchEmailsApi(query: string, filters?: MailFilter): Prom
 export async function sendEmailApi(payload: SendEmailPayload): Promise<Email> {
   const res = await fetch(`${API_BASE}/send`, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
@@ -62,28 +63,53 @@ export async function sendEmailApi(payload: SendEmailPayload): Promise<Email> {
 }
 
 // Authentication APIs
-export async function fetchAuthStatusApi(): Promise<{ authenticated: boolean; user?: any; provider: 'gmail' | 'mock' }> {
-  const res = await fetch(`${AUTH_BASE}/status`);
+export async function fetchAuthStatusApi(): Promise<{
+  authenticated: boolean;
+  user?: any;
+  provider: 'gmail' | 'mock';
+  cloudAiEnabled?: boolean;
+  cloudAiConsent?: boolean;
+}> {
+  const res = await fetch(`${AUTH_BASE}/status`, { credentials: 'include' });
   const json = await res.json();
   if (!json.success) throw new Error(json.error || 'Failed to fetch auth status');
-  return { authenticated: json.authenticated, user: json.user, provider: json.provider };
+  return {
+    authenticated: json.authenticated,
+    user: json.user,
+    provider: json.provider,
+    cloudAiEnabled: Boolean(json.cloudAiEnabled),
+    cloudAiConsent: Boolean(json.cloudAiConsent)
+  };
 }
 
 export async function getGoogleAuthUrlApi(): Promise<string> {
-  const res = await fetch(`${AUTH_BASE}/google/url`);
+  const res = await fetch(`${AUTH_BASE}/google/url`, { credentials: 'include' });
   const json = await res.json();
   if (!json.success) throw new Error(json.error || 'Failed to get auth URL');
   return json.url;
 }
 
 export async function logoutApi(): Promise<void> {
-  await fetch(`${AUTH_BASE}/logout`, { method: 'POST' });
+  await fetch(`${AUTH_BASE}/logout`, { method: 'POST', credentials: 'include' });
 }
 
 // AI Assistant APIs
+export async function setCloudAiConsentApi(consent: boolean): Promise<boolean> {
+  const res = await fetch('/api/ai/consent', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ consent })
+  });
+  const json = await res.json();
+  if (!json.success) throw new Error(json.error || 'Failed to update AI consent');
+  return Boolean(json.cloudAiConsent);
+}
+
 export async function processAiPromptApi(prompt: string, context: any) {
   const res = await fetch('/api/ai/process', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt, context })
   });

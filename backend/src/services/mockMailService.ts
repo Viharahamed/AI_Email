@@ -83,6 +83,7 @@ export class MockMailService implements IMailService {
   async sendEmail(payload: SendEmailPayload): Promise<Email> {
     const newEmail: Email = {
       id: `email-${Date.now()}`,
+      threadId: payload.threadId || undefined,
       sender: { name: 'Me', email: 'user@example.com' },
       recipient: { name: payload.to.split('@')[0], email: payload.to },
       subject: payload.subject,

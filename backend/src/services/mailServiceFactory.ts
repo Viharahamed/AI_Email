@@ -3,12 +3,21 @@ import { GmailMailService } from './gmailMailService';
 import { MockMailService } from './mockMailService';
 import { authService } from './authService';
 
-const mockService = new MockMailService();
-const gmailService = new GmailMailService();
+const defaultMockService = new MockMailService();
+const sessionMockServices = new Map<string, MockMailService>();
 
-export function getActiveMailService(): IMailService {
-  if (authService.isAuthenticated()) {
-    return gmailService;
+export function getActiveMailService(sessionId?: string): IMailService {
+  if (sessionId && authService.isAuthenticated(sessionId)) {
+    const client = authService.getOAuth2ClientForSession(sessionId);
+    return new GmailMailService(client);
   }
-  return mockService;
+  if (sessionId) {
+    let mock = sessionMockServices.get(sessionId);
+    if (!mock) {
+      mock = new MockMailService();
+      sessionMockServices.set(sessionId, mock);
+    }
+    return mock;
+  }
+  return defaultMockService;
 }

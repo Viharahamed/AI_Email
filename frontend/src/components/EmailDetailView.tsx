@@ -1,9 +1,89 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
+import DOMPurify from 'dompurify';
 import { useApp } from '../context/AppContext';
-import { Reply, Forward, Calendar, Tag, Mail, Trash2, ArrowLeft, Send } from 'lucide-react';
+import { Reply, Forward, Tag, Mail, Trash2, ArrowLeft, Send, ShieldAlert, Image as ImageIcon } from 'lucide-react';
+
+export function sanitizeEmailHtml(
+  raw: string,
+  allowRemoteImages: boolean
+): { sanitizedHtml: string; hasBlockedRemoteImages: boolean } {
+  let hasBlockedRemoteImages = false;
+
+  const fragment = DOMPurify.sanitize(raw, {
+    RETURN_DOM_FRAGMENT: true,
+    FORBID_TAGS: [
+      'script',
+      'style',
+      'iframe',
+      'object',
+      'embed',
+      'applet',
+      'form',
+      'input',
+      'button',
+      'textarea',
+      'select',
+      'meta',
+      'link',
+      'base',
+      'svg',
+      'math'
+    ],
+    FORBID_ATTR: ['srcdoc', 'formaction', 'xlink:href'],
+    ALLOW_DATA_ATTR: false,
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|cid):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i
+  });
+
+  const container = document.createElement('div');
+  if (fragment) {
+    container.appendChild(fragment);
+  }
+
+  // Block external remote images (tracking pixels) unless explicitly allowed by user
+  const imgs = container.querySelectorAll('img');
+  imgs.forEach((img) => {
+    const src = img.getAttribute('src') || '';
+    const srcset = img.getAttribute('srcset') || '';
+    const isRemoteSrc = /^https?:\/\//i.test(src.trim());
+    const isRemoteSrcset = /https?:\/\//i.test(srcset);
+
+    if ((isRemoteSrc || isRemoteSrcset) && !allowRemoteImages) {
+      hasBlockedRemoteImages = true;
+      img.removeAttribute('src');
+      img.removeAttribute('srcset');
+      if (!img.getAttribute('alt')) {
+        img.setAttribute('alt', '[Blocked remote image]');
+      }
+    }
+  });
+
+  // Strip unsafe CSS url() / expression() from inline style attributes
+  const styledElements = container.querySelectorAll('[style]');
+  styledElements.forEach((el) => {
+    const styleVal = el.getAttribute('style') || '';
+    if (/expression\s*\(|javascript:/i.test(styleVal)) {
+      el.removeAttribute('style');
+      return;
+    }
+    if (!allowRemoteImages && /url\s*\(\s*['"]?\s*https?:\/\//i.test(styleVal)) {
+      hasBlockedRemoteImages = true;
+      el.removeAttribute('style');
+    }
+  });
+
+  return {
+    sanitizedHtml: container.innerHTML,
+    hasBlockedRemoteImages
+  };
+}
 
 export const EmailDetailView: React.FC = () => {
-  const { currentEmail, setCurrentView, selectEmail, openCompose, isLoading } = useApp();
+  const { currentEmail, setCurrentView, openCompose, isLoading } = useApp();
+  const [allowRemoteImages, setAllowRemoteImages] = useState<boolean>(false);
+
+  useEffect(() => {
+    setAllowRemoteImages(false);
+  }, [currentEmail?.id]);
 
   // Loading state
   if (isLoading) {
@@ -36,7 +116,8 @@ export const EmailDetailView: React.FC = () => {
       subject: currentEmail.subject.startsWith('Re:') ? currentEmail.subject : `Re: ${currentEmail.subject}`,
       body: `\n\n--- On ${new Date(currentEmail.date).toLocaleString()}, ${currentEmail.sender.name} wrote:\n> ${currentEmail.body.replace(/\n/g, '\n> ')}`,
       mode: 'reply',
-      replyToEmailId: currentEmail.id
+      replyToEmailId: currentEmail.id,
+      threadId: currentEmail.threadId
     });
   };
 
@@ -67,23 +148,19 @@ export const EmailDetailView: React.FC = () => {
   );
   const isHtml = Boolean(htmlContent && htmlContent.trim());
 
-  const getSanitizedHtmlDoc = (raw: string): string => {
-    // Defense-in-depth sanitization: remove scripts, objects, embeds, active handlers
-    const clean = raw
-      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-      .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-      .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, '')
-      .replace(/<applet\b[^<]*(?:(?!<\/applet>)<[^<]*)*<\/applet>/gi, '')
-      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/href\s*=\s*["']?javascript:[^"'>]*["']?/gi, 'href="#"')
-      .replace(/src\s*=\s*["']?javascript:[^"'>]*["']?/gi, '');
+  const { sanitizedHtml, hasBlockedRemoteImages } = isHtml
+    ? sanitizeEmailHtml(htmlContent, allowRemoteImages)
+    : { sanitizedHtml: '', hasBlockedRemoteImages: false };
+
+  const getSanitizedHtmlDoc = (cleanBody: string): string => {
+    const imgCsp = allowRemoteImages ? 'data: cid: https: http:' : 'data: cid:';
 
     return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline' https: http:; font-src data: https:; frame-src 'none'; script-src 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${imgCsp}; style-src 'unsafe-inline'; font-src data:; frame-src 'none'; script-src 'none';">
   <base target="_blank">
   <style>
     body {
@@ -102,7 +179,7 @@ export const EmailDetailView: React.FC = () => {
   </style>
 </head>
 <body>
-  ${clean}
+  ${cleanBody}
 </body>
 </html>`;
   };
@@ -193,13 +270,31 @@ export const EmailDetailView: React.FC = () => {
 
         {/* Full Email Body Container */}
         {isHtml ? (
-          <div className="w-full rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-sm">
-            <iframe
-              title="Email Content"
-              sandbox="allow-popups allow-popups-to-escape-sandbox"
-              srcDoc={getSanitizedHtmlDoc(htmlContent)}
-              className="w-full min-h-[450px] h-[65vh] border-0 bg-white"
-            />
+          <div className="space-y-2.5">
+            {hasBlockedRemoteImages && !allowRemoteImages && (
+              <div className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-xs text-amber-800">
+                <div className="flex items-center space-x-2">
+                  <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                  <span>Remote images were blocked to protect your privacy.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAllowRemoteImages(true)}
+                  className="px-3 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-900 font-semibold border border-amber-300 transition-colors flex items-center space-x-1.5 cursor-pointer flex-shrink-0"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Load remote images</span>
+                </button>
+              </div>
+            )}
+            <div className="w-full rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-sm">
+              <iframe
+                title="Email Content"
+                sandbox="allow-popups allow-popups-to-escape-sandbox"
+                srcDoc={getSanitizedHtmlDoc(sanitizedHtml)}
+                className="w-full min-h-[450px] h-[65vh] border-0 bg-white"
+              />
+            </div>
           </div>
         ) : (
           <div className="bg-slate-50/70 rounded-2xl p-6 border border-slate-200/80 text-slate-800 text-sm leading-relaxed whitespace-pre-wrap font-sans min-h-[200px]">

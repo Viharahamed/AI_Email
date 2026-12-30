@@ -25,7 +25,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpenMobile, onCloseMobile })
     currentView,
     setCurrentView,
     openCompose,
-    emails,
+    unreadCount,
     isAssistantOpen,
     toggleAssistant,
     auth,
@@ -33,7 +33,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpenMobile, onCloseMobile })
     logoutUser
   } = useApp();
 
-  const unreadCount = emails.filter(e => e.folder === 'inbox' && !e.isRead).length;
   const userName = auth.user?.name || (auth.user?.email ? auth.user.email.split('@')[0] : 'Mike Manson');
   const userEmail = auth.user?.email || 'iammike@gmail.com';
   const avatarLetter = userName.charAt(0).toUpperCase();

@@ -47,6 +47,7 @@ export interface SelectedEmailContext {
 
 export interface AIProcessRequest {
   prompt: string;
+  cloudConsent?: boolean;
   context?: {
     currentView?: string;
     selectedEmailId?: string | null;
@@ -61,5 +62,6 @@ export interface AIProcessResponse {
   message: string;
   action: AIActionPayload;
   explanation?: string;
+  usedCloudAi?: boolean;
 }
 

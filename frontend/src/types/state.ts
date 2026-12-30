@@ -10,6 +10,8 @@ export interface AuthState {
     picture?: string;
   } | null;
   provider: 'gmail' | 'mock';
+  cloudAiEnabled?: boolean;
+  cloudAiConsent?: boolean;
 }
 
 export interface ApplicationState {
@@ -17,6 +19,7 @@ export interface ApplicationState {
   selectedEmailId: string | null;
   currentEmail: Email | null;
   emails: Email[];
+  unreadCount: number;
   filters: MailFilter;
   searchQuery: string;
   isLoading: boolean;
@@ -32,8 +35,8 @@ export interface ApplicationActions {
   setFilters: (filters: Partial<MailFilter>) => void;
   clearFilters: () => void;
   setSearchQuery: (query: string) => void;
-  fetchInbox: () => Promise<void>;
-  fetchSent: () => Promise<void>;
+  fetchInbox: (overrideFilters?: MailFilter) => Promise<void>;
+  fetchSent: (overrideFilters?: MailFilter) => Promise<void>;
   searchEmails: (query: string) => Promise<void>;
   openEmail: (emailId: string) => Promise<void>;
   openCompose: (initial?: Partial<ComposeState>) => void;
@@ -44,4 +47,5 @@ export interface ApplicationActions {
   loginWithGoogle: () => Promise<void>;
   logoutUser: () => Promise<void>;
   checkAuthStatus: () => Promise<void>;
+  setCloudAiConsent: (consent: boolean) => Promise<void>;
 }

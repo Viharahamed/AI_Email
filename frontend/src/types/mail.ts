@@ -44,4 +44,5 @@ export interface ComposeState {
   isOpen: boolean;
   mode: 'new' | 'reply' | 'forward';
   replyToEmailId?: string;
+  threadId?: string;
 }

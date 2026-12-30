@@ -9,7 +9,8 @@ import {
   sendEmailApi,
   fetchAuthStatusApi,
   getGoogleAuthUrlApi,
-  logoutApi
+  logoutApi,
+  setCloudAiConsentApi
 } from '../services/api';
 
 type AppContextType = ApplicationState & ApplicationActions;
@@ -35,6 +36,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [selectedEmailId, setSelectedEmailId] = useState<string | null>(null);
   const [currentEmail, setCurrentEmail] = useState<Email | null>(null);
   const [emails, setEmails] = useState<Email[]>([]);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
   const [filters, setFiltersState] = useState<MailFilter>(initialFilters);
   const [searchQuery, setSearchQueryState] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -42,6 +44,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [composeState, setComposeState] = useState<ComposeState>(initialComposeState);
   const [isAssistantOpen, setIsAssistantOpen] = useState<boolean>(false);
   const [auth, setAuth] = useState<AuthState>({ authenticated: false, provider: 'mock' });
+  const [authInitialized, setAuthInitialized] = useState<boolean>(false);
 
   const checkAuthStatus = async () => {
     try {
@@ -49,13 +52,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setAuth(status);
     } catch (err: any) {
       console.warn('Could not check auth status:', err);
+    } finally {
+      setAuthInitialized(true);
     }
   };
 
   const loginWithGoogle = async () => {
     try {
       const url = await getGoogleAuthUrlApi();
-      window.location.href = url;
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:' || parsed.hostname !== 'accounts.google.com' || parsed.username || parsed.password) {
+        throw new Error('Untrusted OAuth redirect URL received from server.');
+      }
+      window.location.href = parsed.toString();
     } catch (err: any) {
       setError(err.message || 'Failed to start Google Login');
     }
@@ -71,12 +80,35 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  const fetchInbox = async () => {
+  const isUnfilteredInbox = (f: MailFilter, query: string) =>
+    !query.trim() &&
+    !f.unreadOnly &&
+    !f.sender &&
+    !f.keyword &&
+    (!f.dateRange || f.dateRange === 'all') &&
+    !f.startDate &&
+    !f.endDate;
+
+  const setCloudAiConsent = async (consent: boolean) => {
+    try {
+      const updated = await setCloudAiConsentApi(consent);
+      setAuth(prev => ({ ...prev, cloudAiConsent: updated }));
+    } catch (err: any) {
+      setError(err.message || 'Failed to update Cloud AI consent');
+    }
+  };
+
+  const fetchInbox = async (overrideFilters?: MailFilter, overrideQuery?: string) => {
+    const effectiveFilters = overrideFilters ?? filters;
+    const effectiveQuery = overrideQuery ?? searchQuery;
     setIsLoading(true);
     setError(null);
     try {
-      const data = await fetchInboxApi(filters);
+      const data = await fetchInboxApi(effectiveFilters);
       setEmails(data);
+      if (isUnfilteredInbox(effectiveFilters, effectiveQuery)) {
+        setUnreadCount(data.filter(e => e.folder === 'inbox' && !e.isRead).length);
+      }
     } catch (err: any) {
       setError(err.message || 'Error loading inbox');
     } finally {
@@ -84,11 +116,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  const fetchSent = async () => {
+  const fetchSent = async (overrideFilters?: MailFilter) => {
+    const effectiveFilters = overrideFilters ?? filters;
     setIsLoading(true);
     setError(null);
     try {
-      const data = await fetchSentApi(filters);
+      const data = await fetchSentApi(effectiveFilters);
       setEmails(data);
     } catch (err: any) {
       setError(err.message || 'Error loading sent emails');
@@ -115,10 +148,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setIsLoading(true);
     setError(null);
     try {
+      const existing = emails.find(e => e.id === emailId);
       setSelectedEmailId(emailId);
       const detail = await fetchEmailDetailApi(emailId);
       setCurrentEmail(detail);
       setCurrentView('email-detail');
+      const wasUnreadInbox =
+        existing ? existing.folder === 'inbox' && !existing.isRead : detail.folder === 'inbox' && !detail.isRead;
+      if (wasUnreadInbox) {
+        setUnreadCount(prev => Math.max(0, prev - 1));
+      }
       setEmails(prev => prev.map(e => e.id === emailId ? { ...e, isRead: true } : e));
     } catch (err: any) {
       setError(err.message || 'Failed to open email');
@@ -146,8 +185,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const clearFilters = () => {
     setFiltersState(initialFilters);
     setSearchQueryState('');
-    if (currentView === 'inbox') fetchInbox();
-    else if (currentView === 'sent') fetchSent();
+    if (currentView === 'inbox') fetchInbox(initialFilters, '');
+    else if (currentView === 'sent') fetchSent(initialFilters);
   };
 
   const setSearchQuery = (query: string) => {
@@ -155,8 +194,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (query.trim()) {
       searchEmails(query);
     } else {
-      if (currentView === 'inbox') fetchInbox();
-      else if (currentView === 'sent') fetchSent();
+      if (currentView === 'inbox') fetchInbox(filters, '');
+      else if (currentView === 'sent') fetchSent(filters);
     }
   };
 
@@ -167,7 +206,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       body: initial?.body || '',
       isOpen: true,
       mode: initial?.mode || 'new',
-      replyToEmailId: initial?.replyToEmailId
+      replyToEmailId: initial?.replyToEmailId,
+      threadId: initial?.threadId
     });
   };
 
@@ -190,7 +230,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       await sendEmailApi({
         to: composeState.to,
         subject: composeState.subject,
-        body: composeState.body
+        body: composeState.body,
+        ...(composeState.mode === 'reply' && composeState.threadId ? { threadId: composeState.threadId } : {})
       });
       closeCompose();
       if (currentView === 'sent') {
@@ -214,14 +255,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     checkAuthStatus();
   }, []);
 
-  // View switcher effect
+  // View switcher effect (runs after initial session bootstrap)
   useEffect(() => {
+    if (!authInitialized) return;
     if (currentView === 'inbox') {
       fetchInbox();
     } else if (currentView === 'sent') {
       fetchSent();
     }
-  }, [currentView, auth.authenticated]);
+  }, [currentView, auth.authenticated, authInitialized]);
 
   const handleSetCurrentView = (view: ActiveView) => {
     setCurrentView(view);
@@ -238,6 +280,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         selectedEmailId,
         currentEmail,
         emails,
+        unreadCount,
         filters,
         searchQuery,
         isLoading,
@@ -261,7 +304,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         toggleAssistant,
         loginWithGoogle,
         logoutUser,
-        checkAuthStatus
+        checkAuthStatus,
+        setCloudAiConsent
       }}
     >
       {children}
